@@ -27,6 +27,16 @@
 % Covid period (and its base-effect/lag buffer) instead of interpolating
 % straight through it. The grey patch is retained purely as a visual
 % marker of that same window.
+%
+% NOTE: figures are no longer shown with a legend (the three
+% model/line-style/colour mappings are documented in the LaTeX caption
+% instead), and axis tick-label / axis-label font sizes have been
+% increased so the text remains legible once the PNGs are shrunk down to
+% roughly a third of the page width in the LaTeX figure. The y-axis
+% labels are now just "Mean" / "Std. Dev." / "Skew" (no "(Growth)" /
+% "(Inflation)" suffix), and growth and inflation charts now share a
+% single, common Date (x-axis) range so the two sets of charts line up
+% and are directly comparable.
 
 close all; clear; clc;
 
@@ -42,6 +52,13 @@ end
 models      = {'Fan Charts', 'Semiparam', 'Skew-t'};
 colors      = {'b', 'r', 'k'};              % blue, red, black
 linestyles  = {'-', '--', ':'};
+
+% Font sizes for the axes (tick labels and axis labels). Increased again
+% (from 20/22) so that once these PNGs are placed three-to-a-row in the
+% LaTeX document (each at ~0.325\linewidth), the text is still legible
+% after the compiled shrink.
+axisFontSize      = 30;   % tick label font size
+axisLabelFontSize = 34;   % xlabel/ylabel font size
 
 % Covid exclusion window (origin-date basis). shadeEnd already runs well
 % past the acute 2020 shock to absorb the lagged/base-effect distortion
@@ -86,6 +103,37 @@ cfg(2).smpStepMonths = 1;   % inflation semi-param horizons step in MONTHS
 cfg(2).sktStepMonths = 1;   % inflation skew-t horizons step in MONTHS
 cfg(2).yClamp = [];         % no axis clamping for inflation
 cfg(2).covidBlank   = false;  % leave inflation series intact through Covid (shading only)
+
+%% ---- Pre-compute a shared x-axis (Date) range ------------------------
+% Growth and inflation are plotted with the SAME x-axis limits, so the
+% two sets of charts are directly comparable side by side. The range is
+% based on each variable's common forecast-origin dates (same alignment
+% logic as in the main loop below), taken across all variables and using
+% the 'fcstmean' sheet as representative (dates line up across metric
+% sheets within a variable).
+allCommonDates = datetime.empty(0,1);
+for v = 1:numel(cfg)
+    vcfg = cfg(v);
+
+    boeTbl0 = readtable(vcfg.boeFile, 'Sheet', metricSheets{1});
+    smpTbl0 = readtable(vcfg.smpFile, 'Sheet', metricSheets{1});
+    sktTbl0 = readtable(vcfg.sktFile, 'Sheet', metricSheets{1});
+
+    boeDates0 = boeTbl0{:,1};
+    smpDates0 = smpTbl0{:,1};
+    sktDates0 = sktTbl0{:,1};
+    if ~isdatetime(boeDates0), boeDates0 = datetime(boeDates0, 'ConvertFrom', 'excel'); end
+    if ~isdatetime(smpDates0), smpDates0 = datetime(smpDates0, 'ConvertFrom', 'excel'); end
+    if ~isdatetime(sktDates0), sktDates0 = datetime(sktDates0, 'ConvertFrom', 'excel'); end
+
+    boeKey0 = dateshift(boeDates0, 'start', 'month');
+    smpKey0 = dateshift(smpDates0, 'start', 'month');
+    sktKey0 = dateshift(sktDates0, 'start', 'month');
+
+    commonDates0 = intersect(intersect(boeKey0, smpKey0), sktKey0);
+    allCommonDates = [allCommonDates; commonDates0(:)]; %#ok<AGROW>
+end
+sharedXLim = [min(allCommonDates), max(allCommonDates)];
 
 %% ---- Main loop over variables --------------------------------------
 for v = 1:numel(cfg)
@@ -162,10 +210,21 @@ for v = 1:numel(cfg)
             plot(commonDates, sktSeries, linestyles{3}, 'LineWidth', 1.5, 'Color', colors{3});
             hold off;
 
-            legend(models, 'Location', 'northwest');
-            xlabel('Date');
-            ylabel(sprintf('%s (%s)', metricLabels{m}, vcfg.name));
+            % No legend on the individual figures: with the charts laid
+            % out three-to-a-row in the LaTeX figure, the model/line
+            % mapping is given once in the shared caption instead.
+            xlabel('Date', 'FontSize', axisLabelFontSize);
+            ylabel(metricLabels{m}, 'FontSize', axisLabelFontSize);
             grid on;
+
+            % Enlarge the tick-label font on both axes so it stays
+            % legible once the PNG is shrunk to ~0.325\linewidth in the
+            % compiled LaTeX document.
+            set(gca, 'FontSize', axisFontSize);
+
+            % Same Date range for growth and inflation charts, so the
+            % two sets of figures are directly comparable side by side.
+            xlim(sharedXLim);
 
             % Clamp the y-axis for growth (only) so an occasional extreme
             % value doesn't wash out the rest of the series.
