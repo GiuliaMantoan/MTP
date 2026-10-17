@@ -41,7 +41,7 @@ if ~exist(evalDir,'dir'), mkdir(evalDir); end
 cfg.eval_horizons = 0:12;
  
 % Common evaluation window  (pinned to fan chart availability)
-cfg.eval_start = datetime('30-Sep-2007', 'InputFormat', 'dd-MMM-yyyy');
+cfg.eval_start = datetime('30-Sep-2004', 'InputFormat', 'dd-MMM-yyyy');
 cfg.eval_end   = datetime('31-Mar-2024', 'InputFormat', 'dd-MMM-yyyy');
  
 % Covid exclusion: origins in [covidStart, covidEnd] are set to NaN in all models.
@@ -49,9 +49,9 @@ cfg.covidStart = datetime(2020, 3, 31);   % Q1 2020
 cfg.covidEnd   = datetime(2022, 3, 31);   % Q1 2022
  
 % Fan chart settings
-cfg.fanchart.start_date = datetime('30-Sep-2007', 'InputFormat', 'dd-MMM-yyyy');
-cfg.fanchart.end_date   = datetime('31-Mar-2024', 'InputFormat', 'dd-MMM-yyyy');
-cfg.fanchart.end_fcst   = datetime('30-Mar-2027', 'InputFormat', 'dd-MMM-yyyy');
+cfg.fanchart.start_date = datetime('30-Sep-2004', 'InputFormat', 'dd-MMM-yyyy');
+cfg.fanchart.end_date   = datetime('30-Jun-2025', 'InputFormat', 'dd-MMM-yyyy');
+cfg.fanchart.end_fcst   = datetime('30-Jun-2028', 'InputFormat', 'dd-MMM-yyyy');
 cfg.fanchart.covid_date = datetime('30-Jun-2020', 'InputFormat', 'dd-MMM-yyyy');
  
 % Root directory for boefsctdata_growth (needs Data\kcl_data\ subfolder)
@@ -134,6 +134,12 @@ covidEnd_ext_eval = cfg.covidEnd + calquarters(4);   % Q1 2023
 % (1) Origin mask
 covid_mask = eval_origins >= cfg.covidStart & eval_origins <= covidEnd_ext_eval;
 actualvar(:, covid_mask) = NaN;
+
+% Copy with ONLY the origin mask applied. Used solely for the cumulative
+% CRPS/wCRPS charts, so their lines run right up to the shaded Covid
+% origin window. Tests and CRPS means keep using actualvar, which also
+% gets the target mask below.
+actualvar_chart = actualvar;
  
 % (2) Target mask: for each horizon, shift the Covid window backward by h
 %     quarters so that (origin + h) ∈ Covid ⟹ NaN
@@ -158,6 +164,8 @@ clearvars ad_shared gdp_series gdp_datenum gdp_dt;
  
 zinf_all     = cell(nModels, 1);
 crps_all     = cell(nModels, 1);
+crps_chart_all  = cell(nModels, 1);   % origin-mask-only CRPS  (charts only)
+wcrps_chart_all = cell(nModels, 1);   % origin-mask-only wCRPS (charts only)
 wcrps_all    = cell(nModels, 1);
 qntl_all     = cell(nModels, 1);
 originDT_all = cell(nModels, 1);
@@ -206,6 +214,8 @@ zinf_fc  = NaN(nHor, nQOrig_eval);
 crps_fc  = NaN(nHor, nQOrig_eval);
 wcrps_fc = NaN(nHor, nQOrig_eval);
 qntl_fc  = NaN(nHor, nQOrig_eval, nQL);
+crps_ch  = NaN(nHor, nQOrig_eval);   % chart-only scores (origin mask only)
+wcrps_ch = NaN(nHor, nQOrig_eval);
  
 for j = 1:nQOrig_eval
     fc_col = find(fc_ym == eval_ym(j), 1);
@@ -241,6 +251,13 @@ for j = 1:nQOrig_eval
             m_par  = mn;  s1 = dv;  s2 = dv;   % for ftp PIT
         end
  
+        % Chart-only scores: origin mask only (see actualvar_chart)
+        act_ch = actualvar_chart(ih, j);
+        if ~isnan(act_ch)
+            crps_ch(ih, j)  = crps_from_qgrid(q_grid, act_ch);
+            wcrps_ch(ih, j) = wcrps_from_qgrid(q_grid, act_ch);
+        end
+
         act = actualvar(ih, j);
         if isnan(act), continue; end
  
@@ -256,6 +273,8 @@ end
  
 zinf_all{1}     = zinf_fc;
 crps_all{1}     = crps_fc;
+crps_chart_all{1}  = crps_ch;
+wcrps_chart_all{1} = wcrps_ch;
 wcrps_all{1}    = wcrps_fc;
 qntl_all{1}     = qntl_fc;
 originDT_all{1} = eval_origins;
@@ -286,6 +305,8 @@ zinf_qr  = NaN(nHor, nQOrig_eval);
 crps_qr  = NaN(nHor, nQOrig_eval);
 wcrps_qr = NaN(nHor, nQOrig_eval);
 qntl_qr  = NaN(nHor, nQOrig_eval, nQL);
+crps_ch  = NaN(nHor, nQOrig_eval);   % chart-only scores (origin mask only)
+wcrps_ch = NaN(nHor, nQOrig_eval);
  
 for j = 1:nQOrig_eval
     t_idx = find(qr_ym == eval_ym(j), 1);
@@ -299,6 +320,14 @@ for j = 1:nQOrig_eval
         q_vals = squeeze(pred_q_qr(t_idx, :, h_idx))';   % 19 × 1
         if all(isnan(q_vals)), continue; end
  
+        % Chart-only scores: origin mask only (see actualvar_chart)
+        act_ch = actualvar_chart(ih, j);
+        if ~isnan(act_ch)
+            q_ch = interp1(quant_qr, q_vals, tau_grid, 'linear', 'extrap');
+            crps_ch(ih, j)  = crps_from_qgrid(q_ch, act_ch);
+            wcrps_ch(ih, j) = wcrps_from_qgrid(q_ch, act_ch);
+        end
+
         act = actualvar(ih, j);
         if isnan(act), continue; end
  
@@ -321,6 +350,8 @@ end
  
 zinf_all{2}     = zinf_qr;
 crps_all{2}     = crps_qr;
+crps_chart_all{2}  = crps_ch;
+wcrps_chart_all{2} = wcrps_ch;
 wcrps_all{2}    = wcrps_qr;
 qntl_all{2}     = qntl_qr;
 originDT_all{2} = eval_origins;
@@ -343,6 +374,8 @@ zinf_bv  = NaN(nHor, nQOrig_eval);
 crps_bv  = NaN(nHor, nQOrig_eval);
 wcrps_bv = NaN(nHor, nQOrig_eval);
 qntl_bv  = NaN(nHor, nQOrig_eval, nQL);
+crps_ch  = NaN(nHor, nQOrig_eval);   % chart-only scores (origin mask only)
+wcrps_ch = NaN(nHor, nQOrig_eval);
  
 for j = 1:nQOrig_eval
     t_idx = find(bv_ym == eval_ym(j), 1);
@@ -357,6 +390,14 @@ for j = 1:nQOrig_eval
         sigma_bv = pred_sigma_bv(t_idx, h_idx);
         if isnan(mu_bv) || isnan(sigma_bv) || sigma_bv <= 0, continue; end
  
+        % Chart-only scores: origin mask only (see actualvar_chart)
+        act_ch = actualvar_chart(ih, j);
+        if ~isnan(act_ch)
+            q_ch = norminv(tau_grid, mu_bv, sigma_bv);
+            crps_ch(ih, j)  = crps_from_qgrid(q_ch, act_ch);
+            wcrps_ch(ih, j) = wcrps_from_qgrid(q_ch, act_ch);
+        end
+
         act = actualvar(ih, j);
         if isnan(act), continue; end
  
@@ -373,6 +414,8 @@ end
  
 zinf_all{3}     = zinf_bv;
 crps_all{3}     = crps_bv;
+crps_chart_all{3}  = crps_ch;
+wcrps_chart_all{3} = wcrps_ch;
 wcrps_all{3}    = wcrps_bv;
 qntl_all{3}     = qntl_bv;
 originDT_all{3} = eval_origins;
@@ -770,7 +813,7 @@ sgtitle(fig_pv,'GDP Growth — Calibration Tests (p-values)', ...
         'FontSize',12,'FontWeight','bold');
  
 pval_fields = {'knueppel_pval','MW_pval'};
-pval_titles = {'Knueppel (2015) p-value','Mitchell-Weale (2023) p-value'};
+pval_titles = {'Knueppel (2015)','Mitchell-Weale (2023)'};
 legH_pv = gobjects(nModels,1);
  
 for t = 1:2
@@ -789,6 +832,7 @@ for t = 1:2
           'Label','5%','LabelVerticalAlignment','bottom','HandleVisibility','off');
     ylim(ax,[0 1]);
     xlabel(ax,'Horizon (quarters ahead)','FontSize',9);
+    ylabel(ax, 'p-value','FontSize',9); 
     title(ax, pval_titles{t},'FontSize',10,'FontWeight','bold');
     set(ax,'XTick',h_vec,'Box','on','FontSize',9);
     hold(ax,'off');
@@ -800,8 +844,15 @@ exportgraphics(fig_pv, fullfile(evalDir,'pvalues_fcst_eval_growth.png'), 'Resolu
 fprintf('\nCalibration p-value chart saved.\n');
  
 %% ── CHART 3: Cumulative CRPS & wCRPS — 2×2 ──────────────────────────────
+% Covid shading: the same origin window that is masked out of the
+% evaluation above (covidStart to covidEnd + 4 quarters, i.e. 2020Q1-2023Q1).
+% Scores here come from crps_chart_all / wcrps_chart_all, which use the
+% origin mask only, so every origin outside the window is plotted and the
+% lines run right up to the shading. Tests and CRPS means are unaffected.
+% No scores are plotted inside it; the grey patch marks the excluded period.
+covid_shade = [cfg.covidStart, cfg.covidEnd + calquarters(4)];
 cum_h       = [1, 4];
-cum_h_names = {'1Q ahead (h=1)', '4Q ahead (h=4)'};
+cum_h_names = {'1Q ahead', '1Y ahead'};
  
 fig_sc = figure('Name','Cumulative Scores — GDP Growth','NumberTitle','off', ...
                 'Color','w','Position',[100 100 1000 750]);
@@ -816,14 +867,30 @@ for ip = 1:2
     ax_c = nexttile(tl_sc, ip);
     hold(ax_c,'on'); box(ax_c,'on'); grid(ax_c,'on');
     ih_row = find(cfg.eval_horizons == cum_h(ip), 1);
+    % Origins where every model has a CRPS score. Elsewhere (Covid cells,
+    % missing data) the line is NaN, so it breaks and then resumes from the
+    % level it had reached. (Previously cumsum(score_row .* valid) turned
+    % the whole rest of the line NaN at the first gap, since NaN*0 = NaN.)
+    common = true(1, nQOrig_eval);
     for m = 1:nModels
-        score_row = crps_all{m}(ih_row, :);
-        valid = ~isnan(score_row);
-        hh = plot(ax_c, eval_origins, cumsum(score_row .* valid), ...
+        common = common & ~isnan(crps_chart_all{m}(ih_row, :));
+    end
+    for m = 1:nModels
+        score_row     = crps_chart_all{m}(ih_row, :);
+        cum_y         = NaN(1, nQOrig_eval);         % NaN -> break in line
+        cum_y(common) = cumsum(score_row(common));
+        hh = plot(ax_c, eval_origins, cum_y, ...
              'Color',colors_sh(m,:),'LineStyle',lssh{m},'LineWidth',lwsh, ...
              'DisplayName',model_labels{m});
         if ip == 1, legH_sc(m) = hh; end
     end
+    % Grey shading over the excluded Covid origin window
+    yl = ylim(ax_c);
+    hPatch = patch(ax_c, [covid_shade(1) covid_shade(1) covid_shade(2) covid_shade(2)], ...
+                   [yl(1) yl(2) yl(2) yl(1)], [0.6 0.6 0.6], ...
+                   'EdgeColor','none','FaceAlpha',0.3,'HandleVisibility','off');
+    uistack(hPatch, 'bottom');
+    ylim(ax_c, yl);
     xlabel(ax_c,'Evaluation origin','FontSize',9);
     ylabel(ax_c,'Cumulative CRPS','FontSize',9);
     title(ax_c, sprintf('Cum. CRPS — %s', cum_h_names{ip}), ...
@@ -838,13 +905,26 @@ for ip = 1:2
     ax_w = nexttile(tl_sc, ip+2);
     hold(ax_w,'on'); box(ax_w,'on'); grid(ax_w,'on');
     ih_row = find(cfg.eval_horizons == cum_h(ip), 1);
+    % Origins where every model has a wCRPS score (see CRPS panel above)
+    common = true(1, nQOrig_eval);
     for m = 1:nModels
-        score_row = wcrps_all{m}(ih_row, :);
-        valid = ~isnan(score_row);
-        plot(ax_w, eval_origins, cumsum(score_row .* valid), ...
+        common = common & ~isnan(wcrps_chart_all{m}(ih_row, :));
+    end
+    for m = 1:nModels
+        score_row     = wcrps_chart_all{m}(ih_row, :);
+        cum_y         = NaN(1, nQOrig_eval);         % NaN -> break in line
+        cum_y(common) = cumsum(score_row(common));
+        plot(ax_w, eval_origins, cum_y, ...
              'Color',colors_sh(m,:),'LineStyle',lssh{m},'LineWidth',lwsh, ...
              'DisplayName',model_labels{m});
     end
+    % Grey shading over the excluded Covid origin window
+    yl = ylim(ax_w);
+    hPatch = patch(ax_w, [covid_shade(1) covid_shade(1) covid_shade(2) covid_shade(2)], ...
+                   [yl(1) yl(2) yl(2) yl(1)], [0.6 0.6 0.6], ...
+                   'EdgeColor','none','FaceAlpha',0.3,'HandleVisibility','off');
+    uistack(hPatch, 'bottom');
+    ylim(ax_w, yl);
     xlabel(ax_w,'Evaluation origin','FontSize',9);
     ylabel(ax_w,'Cumulative wCRPS','FontSize',9);
     title(ax_w, sprintf('Cum. wCRPS (left tail) — %s', cum_h_names{ip}), ...

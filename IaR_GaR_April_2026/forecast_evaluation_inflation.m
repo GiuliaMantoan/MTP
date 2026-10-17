@@ -13,7 +13,13 @@
 %%  Notes:
 %%    - Evaluation is on QUARTERLY origins (months 3,6,9,12) and
 %%      QUARTERLY horizons (0,3,6,...,36 months ahead = 0..12 quarters ahead).
-%%    - No Covid exclusion applied to inflation.
+%%    - Covid exclusion: OFF by default (cfg.covid_exclude = false).
+%%      When switched on, the window [cfg.covidStart, cfg.covidEnd]
+%%      (default 2020Q2 only) is dropped with the same two-dimensional
+%%      method as the GDP script — (1) forecasts made AT a Covid origin are
+%%      dropped at every horizon, and (2) every (origin, h) pair whose
+%%      TARGET date is in the window is dropped. Applies identically to all
+%%      models, all tests, CRPS/wCRPS and sharpness.
 %%    - Actual data: g4cpi (ONS headline CPI) loaded ONCE from the monthly
 %%      Excel file, aligned to a single shared evaluation grid (eval_origins).
 %%    - All three models are evaluated on exactly the same OOS dates.
@@ -33,12 +39,18 @@ if ~exist(evalDir,'dir'), mkdir(evalDir); end
 %% ════════════════════════════════════════════════════════════════════════
 % Horizons to evaluate: 0 = nowcast, 1 = 1Q ahead, …, 12 = 3Y ahead
 cfg.eval_horizons = 0:12;
-% No Covid exclusion for inflation
+% Covid exclusion switch: false = no exclusion (all origins evaluated).
+% true  = drop the window below using the GDP script's method:
+%   (1) Origin-based: no forecasts from origins in [covidStart, covidEnd]
+%   (2) Target-based: no (origin, h) pair whose target date is in the window
+% The dates are only used when covid_exclude = true.
 cfg.covid_exclude = false;
+cfg.covidStart    = datetime(2020, 6, 30);   % Q2 2020
+cfg.covidEnd      = datetime(2020, 6, 30);   % Q2 2020 (single quarter)
 % Fan chart settings  (eval window is pinned to these dates)
-cfg.fanchart.start_date = datetime('31-Mar-2010', 'InputFormat', 'dd-MMM-yyyy');
-cfg.fanchart.end_date   = datetime('30-Sep-2022', 'InputFormat', 'dd-MMM-yyyy');
-cfg.fanchart.end_fcst   = datetime('30-Sep-2025', 'InputFormat', 'dd-MMM-yyyy');
+cfg.fanchart.start_date = datetime('30-Sep-2004', 'InputFormat', 'dd-MMM-yyyy');
+cfg.fanchart.end_date   = datetime('30-Jun-2025', 'InputFormat', 'dd-MMM-yyyy');
+cfg.fanchart.end_fcst   = datetime('30-Jun-2028', 'InputFormat', 'dd-MMM-yyyy');
 % Evaluation window is pinned to the fan chart origin window
 % so all three models are always evaluated over exactly the same dates.
 cfg.eval_start = cfg.fanchart.start_date;
@@ -103,8 +115,40 @@ for j = 1:nQOrig_eval
         end
     end
 end
+% Covid exclusion — two-dimensional (mirrors the GDP evaluation script).
+% Only runs when cfg.covid_exclude = true; otherwise covid_cell stays
+% all-false and nothing is removed.
+%   (1) Origin-based: forecasts made at a Covid origin are dropped at
+%       every horizon (whole column).
+%   (2) Target-based: any (origin, h) whose target date falls in the
+%       window is dropped (e.g. for 2020Q2: origin 2020Q1 at h=1, ...,
+%       2017Q2 at h=12).
+% Year-month integers are used (as elsewhere in this script) so that
+% end-of-month day differences cannot cause a mismatch.
+% Setting actualvar to NaN propagates to PIT/CRPS/wCRPS for every model,
+% since each model loop skips cells with a missing actual. covid_cell is
+% kept and re-applied after loading (sharpness + belt-and-braces).
+covid_cell = false(nHor, nQOrig_eval);
+if cfg.covid_exclude
+    covidStart_ym = year(cfg.covidStart)*12 + month(cfg.covidStart);
+    covidEnd_ym   = year(cfg.covidEnd)*12   + month(cfg.covidEnd);
+    % (1) Origin mask
+    covid_origin  = eval_ym >= covidStart_ym & eval_ym <= covidEnd_ym;
+    covid_cell(:, covid_origin) = true;
+    % (2) Target mask
+    for ih = 1:nHor
+        tgt_ym_h = eval_ym + 3*cfg.eval_horizons(ih);
+        covid_cell(ih, tgt_ym_h >= covidStart_ym & tgt_ym_h <= covidEnd_ym) = true;
+    end
+    actualvar(covid_cell) = NaN;
+    fprintf('Covid exclusion ON: %d (origin, horizon) cells dropped (%s to %s, as origin or target).\n', ...
+        nnz(covid_cell), datestr(cfg.covidStart, 'yyyy-mm-dd'), datestr(cfg.covidEnd, 'yyyy-mm-dd'));
+    clearvars covidStart_ym covidEnd_ym covid_origin tgt_ym_h;
+else
+    fprintf('Covid exclusion OFF: all origins and targets evaluated.\n');
+end
 clearvars T_cpi rawDates yearVec_c monthVec_c cpiDates ukColIdx cpiSeries;
-% Keep: actualvar, eval_origins, nQOrig_eval, eval_ym, cpi_ym
+% Keep: actualvar, eval_origins, nQOrig_eval, eval_ym, cpi_ym, covid_cell
 %% ════════════════════════════════════════════════════════════════════════
 %%  LOAD ALL MODELS AND COMPUTE PITs, CRPS, wCRPS, SHARPNESS
 %%
@@ -135,7 +179,7 @@ dispvar   = mtestdata(:, 3:3:end);
 nQOrig_fc = size(meanvar, 2);
 % Fan chart origin datetimes
 fc_origins = (cfg.fanchart.start_date : calmonths(3) : ...
-              cfg.fanchart.start_date + calmonths(3*(nQOrig_fc-1)))';
+    cfg.fanchart.start_date + calmonths(3*(nQOrig_fc-1)))';
 fc_ym      = year(fc_origins)*12 + month(fc_origins);
 zinf_fc  = NaN(nHor, nQOrig_eval);
 crps_fc  = NaN(nHor, nQOrig_eval);
@@ -173,7 +217,7 @@ for j = 1:nQOrig_eval
             act = actualvar(ih, j);
             if ~isnan(act)
                 zinf_fc(ih, j) = integral(@(y) ftp(y, m_par, s1, s2), -1e4, act, ...
-                                          'RelTol', 1e-6, 'AbsTol', 1e-10);
+                    'RelTol', 1e-6, 'AbsTol', 1e-10);
                 crps_fc(ih,j)  = crps_from_qgrid(q_grid, act);
                 wcrps_fc(ih,j) = wcrps_from_qgrid(q_grid, act);
             end
@@ -198,8 +242,8 @@ wcrps_all{1}    = wcrps_fc;
 qntl_all{1}     = qntl_fc;
 originDT_all{1} = eval_origins;
 clearvars modevar meanvar dispvar nQOrig_fc fc_origins fc_ym fc_col ...
-          zinf_fc crps_fc wcrps_fc qntl_fc start_date end_date end_fcst ...
-          gam sig ih j row m_par s1 s2 mn mo dv act p_left lm lm_s q_s q_grid mtestdata;
+    zinf_fc crps_fc wcrps_fc qntl_fc start_date end_date end_fcst ...
+    gam sig ih j row m_par s1 s2 mn mo dv act p_left lm lm_s q_s q_grid mtestdata;
 %% ── (2) RASS Skew-t ──────────────────────────────────────────────────────
 fprintf('Loading RASS skew-t model...\n');
 sd = load(cfg.paths.qr_sktparam, 'lc_skt', 'sc_skt', 'sh_skt', 'df_skt');
@@ -212,7 +256,7 @@ idx_est_qr = ad.idx_est;
 dates_qr   = ad.dateNumeric_full;
 nOrig_qr      = min(size(lc_qr, 1), numel(dates_qr) - idx_est_qr + 1);
 orig_dates_qr = datetime(dates_qr(idx_est_qr : idx_est_qr + nOrig_qr - 1), ...
-                          'ConvertFrom', 'datenum');
+    'ConvertFrom', 'datenum');
 qr_ym         = year(orig_dates_qr)*12 + month(orig_dates_qr);
 zinf_qr  = NaN(nHor, nQOrig_eval);
 crps_qr  = NaN(nHor, nQOrig_eval);
@@ -263,9 +307,9 @@ wcrps_all{2}    = wcrps_qr;
 qntl_all{2}     = qntl_qr;
 originDT_all{2} = eval_origins;
 clearvars sd ad lc_qr sc_qr sh_qr df_qr idx_est_qr dates_qr ...
-          nOrig_qr orig_dates_qr qr_ym zinf_qr crps_qr wcrps_qr qntl_qr ...
-          ih j k h_monthly lc_v sc_v sh_v df_v t_idx act ...
-          nG x_lo x_hi xg pdg cdg;
+    nOrig_qr orig_dates_qr qr_ym zinf_qr crps_qr wcrps_qr qntl_qr ...
+    ih j k h_monthly lc_v sc_v sh_v df_v t_idx act ...
+    nG x_lo x_hi xg pdg cdg;
 %% ── (3) RASS Semi-parametric (Mitchell-Poon-Zhu) ────────────────────────
 %  semi_param_distr: nOrigins × 20000 × 37  (Monte Carlo draws; only
 %  quarterly-origin rows are populated, rest are NaN).
@@ -372,8 +416,22 @@ wcrps_all{3}    = wcrps_bv;
 qntl_all{3}     = qntl_bv;
 originDT_all{3} = eval_origins;
 clearvars bd pred_mu_bv pred_sigma_bv orig_dates_bv bv_ym ...
-          zinf_bv crps_bv wcrps_bv qntl_bv ih j k h_monthly act ...
-          mu_bv sigma_bv t_idx q_grid;
+    zinf_bv crps_bv wcrps_bv qntl_bv ih j k h_monthly act ...
+    mu_bv sigma_bv t_idx q_grid;
+%% ── Covid exclusion — re-applied to all model outputs ───────────────────
+%  PIT/CRPS/wCRPS are already NaN in Covid cells (actualvar was NaN there),
+%  this just guarantees it. Sharpness quantiles are stored regardless of
+%  the actual, so they need masking here explicitly; only the Covid cells
+%  are cleared, so non-Covid sharpness behaviour is unchanged.
+%  Skipped entirely when cfg.covid_exclude = false.
+if cfg.covid_exclude
+    for m = 1:nModels
+        zinf_all{m}(covid_cell)  = NaN;
+        crps_all{m}(covid_cell)  = NaN;
+        wcrps_all{m}(covid_cell) = NaN;
+        qntl_all{m}(repmat(covid_cell, 1, 1, nQL)) = NaN;
+    end
+end
 %% ════════════════════════════════════════════════════════════════════════
 %%  RUN TESTS FOR EACH MODEL
 %% ════════════════════════════════════════════════════════════════════════
@@ -420,7 +478,7 @@ for m = 1:nModels
         results.(mod).rs_cvm_logic(i,:) = logic_i.cvm_array;
         % Berkowitz (2001)
         [results.(mod).bert1(i), results.(mod).bert2(i), ...
-         results.(mod).berK1(i), results.(mod).berK2(i)] = berk(zinf(i, :));
+            results.(mod).berK1(i), results.(mod).berK2(i)] = berk(zinf(i, :));
         % Knueppel (2015)
         [results.(mod).knueppel_stat(i), results.(mod).knueppel_pval(i)] = ...
             alpha0_1234_NW(zinf(i,:), lags, prewhite);
@@ -527,10 +585,10 @@ model_labels = {'Fan Chart (BOE)', 'QR Skew-t', 'QR Semi-param', 'BVAR'};
 sel_h   = [0 1 2 3 4 8 12];
 sel_idx = arrayfun(@(h) find(cfg.eval_horizons == h, 1), sel_h);
 frcode = @(v) char(70*(~isnan(v) & v < 0.5) + ...
-                   82*(~isnan(v) & v >= 0.5) + ...
-                   45*isnan(v));
+    82*(~isnan(v) & v >= 0.5) + ...
+    45*isnan(v));
 hdr = ['  h   | Knu pval  |  MW pval  | CRPS mean | wCRPS(R)' ...
-       ' | CvM 10% | CvM  5% | CvM  1%'];
+    ' | CvM 10% | CvM  5% | CvM  1%'];
 sep = repmat('-', 1, numel(hdr));
 for m = 1:nModels
     mod = models{m};
@@ -562,7 +620,7 @@ end
 pstar = @(p) repmat('*', 1, (p<0.10) + (p<0.05) + (p<0.01));
 col_spec = ['l', repmat('c', 1, nModels)];
 col_hdrs = strjoin(cellfun(@(l) ['\textbf{', strrep(l,' ','\;'), '}'], ...
-                   model_labels, 'UniformOutput', false), ' & ');
+    model_labels, 'UniformOutput', false), ' & ');
 latex_file_infl = fullfile(evalDir, 'table_fcst_eval_inflation.tex');
 fid = fopen(latex_file_infl, 'w');
 fprintf(fid, '%% Inflation forecast evaluation table — auto-generated\n');
@@ -580,7 +638,7 @@ tex_blocks_infl = { ...
     'Mitchell-Weale p-value',  'MW_pval',       true;  ...
     'CRPS (mean)',             'crps_mean',     false; ...
     'wCRPS right tail (mean)', 'wcrps_mean',    false  ...
-};
+    };
 for tb = 1:size(tex_blocks_infl, 1)
     blk_label  = tex_blocks_infl{tb, 1};
     blk_field  = tex_blocks_infl{tb, 2};
@@ -606,12 +664,23 @@ for tb = 1:size(tex_blocks_infl, 1)
 end
 fprintf(fid, '\\bottomrule\n');
 fprintf(fid, '\\end{tabular}\n');
+fprintf(fid, '\\begin{threeparttable}\n');
 fprintf(fid, '\\begin{tablenotes}\\small\n');
-fprintf(fid, '\\item Notes: $h$ is horizon in months. ');
-fprintf(fid, 'p-values: $^{*}p<0.10$, $^{**}p<0.05$, $^{***}p<0.01$. ');
-fprintf(fid, 'wCRPS uses right-tail weight $v(\\tau)=\\tau^2$. ');
-fprintf(fid, 'Covid origins excluded.\n');
+fprintf(fid, '\\item Notes: $h$ is the forecast horizon in quarters. ');
+fprintf(fid, 'p-values: $^{*}p<0.10$, $^{**}p<0.05$, $^{***}p<0.01$.  ');
+fprintf(fid, 'CRPS and wCRPS are averaged across quarterly forecast origins; ');
+fprintf(fid, 'wCRPS uses the right-tail weight $v(\\tau)=\\tau^2$.');
+if cfg.covid_exclude
+    covid_lbl = sprintf('%dQ%d', year(cfg.covidStart), quarter(cfg.covidStart));
+    if cfg.covidEnd > cfg.covidStart
+        covid_lbl = [covid_lbl, '--', sprintf('%dQ%d', year(cfg.covidEnd), quarter(cfg.covidEnd))];
+    end
+    fprintf(fid, [' Forecasts made at origin %s, and all forecasts targeting ' ...
+        '%s, are excluded.'], covid_lbl, covid_lbl);
+end
+fprintf(fid, '\n');
 fprintf(fid, '\\end{tablenotes}\n');
+fprintf(fid, '\\end{threeparttable}\n');
 fprintf(fid, '\\end{table}\n');
 fclose(fid);
 % Print to console
@@ -651,9 +720,9 @@ for m = 1:nModels
     sd_w{m} = NaN(nHor, nW);
     for ih = 1:nHor
         widths = [ squeeze(Q(ih,:,6)) - squeeze(Q(ih,:,4));   % w30
-                   squeeze(Q(ih,:,7)) - squeeze(Q(ih,:,3));   % w50
-                   squeeze(Q(ih,:,3)) - squeeze(Q(ih,:,1));   % wb20
-                   squeeze(Q(ih,:,9)) - squeeze(Q(ih,:,7)) ]; % wt20
+            squeeze(Q(ih,:,7)) - squeeze(Q(ih,:,3));   % w50
+            squeeze(Q(ih,:,3)) - squeeze(Q(ih,:,1));   % wb20
+            squeeze(Q(ih,:,9)) - squeeze(Q(ih,:,7)) ]; % wt20
         mu_w{m}(ih,:) = median(widths, 2, 'omitnan')';
         sd_w{m}(ih,:) = std(widths, 0, 2, 'omitnan')';
     end
@@ -691,10 +760,10 @@ h_vec      = cfg.eval_horizons(:);
 chart_idx = cellfun(@(c) find(strcmp(models, c)), chart_m);
 %% ── CHART 1: Sharpness — 2×2 ─────────────────────────────────────────────
 fig_sh = figure('Name','Sharpness — CPI Inflation','NumberTitle','off', ...
-                'Color','w','Position',[120 120 900 750]);
+    'Color','w','Position',[120 120 900 750]);
 tl_sh  = tiledlayout(fig_sh, 2, 2, 'TileSpacing','compact','Padding','loose');
 sgtitle(fig_sh,'CPI Inflation — Forecast Sharpness (median width ± 1 SD)', ...
-        'FontSize',12,'FontWeight','bold');
+    'FontSize',12,'FontWeight','bold');
 legH_sh = gobjects(nCM,1);
 for iw = 1:nW
     ax = nexttile(tl_sh, iw);
@@ -706,16 +775,16 @@ for iw = 1:nW
         xx   = [h_vec_sharp; flipud(h_vec_sharp)];
         yy   = [mu_v - sd_v; flipud(mu_v + sd_v)];
         patch('Parent',ax,'XData',xx,'YData',yy, ...
-              'FaceColor',fills_sh(ci,:),'EdgeColor','none', ...
-              'FaceAlpha',0.40,'HandleVisibility','off');
+            'FaceColor',fills_sh(ci,:),'EdgeColor','none', ...
+            'FaceAlpha',0.40,'HandleVisibility','off');
         hh = plot(ax, h_vec_sharp, mu_v, lssh{ci}, ...
-                  'Color',colors_sh(ci,:),'LineWidth',lwsh, ...
-                  'Marker',markers_sh{ci},'MarkerSize',4, ...
-                  'MarkerFaceColor',colors_sh(ci,:), ...
-                  'DisplayName',chart_lbl{ci});
+            'Color',colors_sh(ci,:),'LineWidth',lwsh, ...
+            'Marker',markers_sh{ci},'MarkerSize',4, ...
+            'MarkerFaceColor',colors_sh(ci,:), ...
+            'DisplayName',chart_lbl{ci});
         if iw == 1, legH_sh(ci) = hh; end
     end
-    xlabel(ax,'Horizon (months ahead)','FontSize',9);
+    xlabel(ax,'Horizon (quarters ahead)','FontSize',9);
     ylabel(ax,'Width (pp)','FontSize',9);
     title(ax, sharp_labels{iw},'FontSize',10,'FontWeight','bold');
     set(ax,'XTick',h_vec_sharp,'Box','on','FontSize',9);
@@ -728,29 +797,30 @@ exportgraphics(fig_sh, fullfile(evalDir,'sharpness_fcst_eval_inflation.png'),'Re
 fprintf('\nSharpness chart saved.\n');
 %% ── CHART 2: Calibration p-values — 1×3 ─────────────────────────────────
 fig_pv = figure('Name','Calibration Tests — CPI Inflation','NumberTitle','off', ...
-                'Color','w','Position',[80 80 900 420]);
+    'Color','w','Position',[80 80 900 420]);
 tl_pv  = tiledlayout(fig_pv, 1, 2,'TileSpacing','compact','Padding','loose');
 sgtitle(fig_pv,'CPI Inflation — Calibration Tests (p-values)', ...
-        'FontSize',12,'FontWeight','bold');
+    'FontSize',12,'FontWeight','bold');
 pval_fields = {'knueppel_pval','MW_pval'};
-pval_titles = {'Knueppel (2015) p-value','Mitchell-Weale (2023) p-value'};
+pval_titles = {'Knueppel (2015)','Mitchell-Weale (2023)'};
 legH_pv = gobjects(nCM,1);
 for t = 1:2
     ax = nexttile(tl_pv, t);
     hold(ax,'on'); box(ax,'on'); grid(ax,'on');
     for ci = 1:nCM
         hh = plot(ax, h_vec, results.(chart_m{ci}).(pval_fields{t}), ...
-             'Color',colors_sh(ci,:),'LineStyle',lssh{ci},'LineWidth',lwsh, ...
-             'Marker',markers_sh{ci},'MarkerSize',4,'MarkerFaceColor',colors_sh(ci,:), ...
-             'DisplayName',chart_lbl{ci});
+            'Color',colors_sh(ci,:),'LineStyle',lssh{ci},'LineWidth',lwsh, ...
+            'Marker',markers_sh{ci},'MarkerSize',4,'MarkerFaceColor',colors_sh(ci,:), ...
+            'DisplayName',chart_lbl{ci});
         if t == 1, legH_pv(ci) = hh; end
     end
     yline(ax,0.10,'Color',[0.4 0.4 0.4],'LineStyle',':','LineWidth',1.0, ...
-          'Label','10%','LabelVerticalAlignment','bottom','HandleVisibility','off');
+        'Label','10%','LabelVerticalAlignment','bottom','HandleVisibility','off');
     yline(ax,0.05,'Color',[0.2 0.2 0.2],'LineStyle','--','LineWidth',1.0, ...
-          'Label','5%','LabelVerticalAlignment','bottom','HandleVisibility','off');
+        'Label','5%','LabelVerticalAlignment','bottom','HandleVisibility','off');
     ylim(ax,[0 1]);
-    xlabel(ax,'Horizon (months ahead)','FontSize',9);
+    xlabel(ax,'Horizon (quarters ahead)','FontSize',9);
+    ylabel(ax, 'p-value', 'FontSize', 9);
     title(ax, pval_titles{t},'FontSize',10,'FontWeight','bold');
     set(ax,'XTick',h_vec,'Box','on','FontSize',9);
     hold(ax,'off');
@@ -761,53 +831,68 @@ try, lgd_pv.Layout.Tile = 'south'; catch
 exportgraphics(fig_pv, fullfile(evalDir,'pvalues_fcst_eval_inflation.png'),'Resolution',300);
 fprintf('\nCalibration p-value chart saved.\n');
 %% ── CHART 3: Cumulative CRPS & wCRPS — 2×2 ──────────────────────────────
+%  Lines are plotted against ALL evaluation origins, with NaN wherever a
+%  score is excluded (Covid cells) or missing for any plotted model, so
+%  the line visibly breaks there. The running total resumes after the gap
+%  from the level it had reached (excluded points add nothing).
 cum_h       = [1, 4];
-cum_h_names = {'1M ahead (h=1)', '1Y ahead (h=12)'};
+cum_h_names = {'1Q ahead', '1Y ahead'};
 fig_sc = figure('Name','Cumulative Scores — CPI Inflation','NumberTitle','off', ...
-                'Color','w','Position',[100 100 1000 750]);
+    'Color','w','Position',[100 100 1000 750]);
 tl_sc  = tiledlayout(fig_sc, 2, 2,'TileSpacing','compact','Padding','loose');
 sgtitle(fig_sc,'CPI Inflation — Cumulative CRPS & wCRPS (right tail)', ...
-        'FontSize',12,'FontWeight','bold');
+    'FontSize',12,'FontWeight','bold');
 legH_sc = gobjects(nCM,1);
-% Row 1: Cumulative CRPS at h=1 and h=12
 for ip = 1:2
     ax_c = nexttile(tl_sc, ip);
     hold(ax_c,'on'); box(ax_c,'on'); grid(ax_c,'on');
     ih_row = find(cfg.eval_horizons == cum_h(ip), 1);
+    % Origins where every plotted model has a CRPS score
+    common = true(1, nQOrig_eval);
+    for ci = 1:nCM
+        common = common & ~isnan(crps_all{chart_idx(ci)}(ih_row, :));
+    end
     for ci = 1:nCM
         score_row = crps_all{chart_idx(ci)}(ih_row, :);
-        valid = ~isnan(score_row);
-        hh = plot(ax_c, eval_origins, cumsum(score_row .* valid), ...
-             'Color',colors_sh(ci,:),'LineStyle',lssh{ci},'LineWidth',lwsh, ...
-             'DisplayName',chart_lbl{ci});
+        cum_y         = NaN(1, nQOrig_eval);         % NaN → break in line
+        cum_y(common) = cumsum(score_row(common));
+        hh = plot(ax_c, eval_origins, cum_y, ...
+            'Color',colors_sh(ci,:),'LineStyle',lssh{ci},'LineWidth',lwsh, ...
+            'DisplayName',chart_lbl{ci});
         if ip == 1, legH_sc(ci) = hh; end
     end
     xlabel(ax_c,'Evaluation origin','FontSize',9);
     ylabel(ax_c,'Cumulative CRPS','FontSize',9);
     title(ax_c, sprintf('Cum. CRPS — %s', cum_h_names{ip}), ...
-          'FontSize',10,'FontWeight','bold');
+        'FontSize',10,'FontWeight','bold');
     set(ax_c,'FontSize',9);
-    datetick(ax_c,'x','yyyy','keepticks','keeplimits'); xtickangle(ax_c,45);
+    ax_c.XAxis.TickLabelFormat = 'yyyy'; xtickangle(ax_c,45);
     hold(ax_c,'off');
 end
-% Row 2: Cumulative wCRPS (right tail) at h=1 and h=12
+% Row 2: Cumulative wCRPS (right tail) at h=1 and h=4
 for ip = 1:2
     ax_w = nexttile(tl_sc, ip+2);
     hold(ax_w,'on'); box(ax_w,'on'); grid(ax_w,'on');
     ih_row = find(cfg.eval_horizons == cum_h(ip), 1);
+    % Origins where every plotted model has a wCRPS score
+    common = true(1, nQOrig_eval);
+    for ci = 1:nCM
+        common = common & ~isnan(wcrps_all{chart_idx(ci)}(ih_row, :));
+    end
     for ci = 1:nCM
         score_row = wcrps_all{chart_idx(ci)}(ih_row, :);
-        valid = ~isnan(score_row);
-        plot(ax_w, eval_origins, cumsum(score_row .* valid), ...
-             'Color',colors_sh(ci,:),'LineStyle',lssh{ci},'LineWidth',lwsh, ...
-             'DisplayName',chart_lbl{ci});
+        cum_y         = NaN(1, nQOrig_eval);         % NaN → break in line
+        cum_y(common) = cumsum(score_row(common));
+        plot(ax_w, eval_origins, cum_y, ...
+            'Color',colors_sh(ci,:),'LineStyle',lssh{ci},'LineWidth',lwsh, ...
+            'DisplayName',chart_lbl{ci});
     end
     xlabel(ax_w,'Evaluation origin','FontSize',9);
     ylabel(ax_w,'Cumulative wCRPS','FontSize',9);
     title(ax_w, sprintf('Cum. wCRPS (right tail) — %s', cum_h_names{ip}), ...
-          'FontSize',10,'FontWeight','bold');
+        'FontSize',10,'FontWeight','bold');
     set(ax_w,'FontSize',9);
-    datetick(ax_w,'x','yyyy','keepticks','keeplimits'); xtickangle(ax_w,45);
+    ax_w.XAxis.TickLabelFormat = 'yyyy'; xtickangle(ax_w,45);
     hold(ax_w,'off');
 end
 lgd_sc = legend(legH_sc, chart_lbl,'Orientation','horizontal','NumColumns',3);
