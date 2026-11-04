@@ -966,7 +966,7 @@ qlabels = arrayfun(@(q) sprintf('%.0f^{th}',q*100), q_plot,'UniformOutput',false
 colors  = lines(numel(qt_ls));
 
 var_order  = 1 : nPred;          % 4 predictors (no labour)
-var_labels = { sprintf('ECONOMIC\nACTIVITY'),   sprintf('LEVERAGE\nGROWTH'),   ...
+var_labels = { sprintf('ECONOMIC\nACTIVITY'),   sprintf('CREDIT\nGROWTH'),   ...
                sprintf('FINANCIAL\nCONDITIONS'), sprintf('NOMINAL\nINDICATOR')};
 var_ylims  = { [-1, 1]; [-0.6, 0.205]; [-2.5, 2.0]; [-0.1, 0.1]};
 var_yexp = [0; 0; 0; -1];   % last row displayed as ×10^{-1}
