@@ -70,7 +70,7 @@ cfg.startEst = datenum(2004, 3, 31);    % first forecast origin
 
 % Variable categories — list alternatives in each cell to search over specs.
 % The ndgrid below generates every combination automatically.
-cfg.var.current_act = {'mgdp_yoy'};               % current economic activity  
+cfg.var.current_act = {'mgdp_fe'};               % current economic activity  
 %                  'g4rgdp'                       % Current year-on-year GDP growth)
 %                  'pmi_out_long'                 % PMI for UK Output
 %                  'pmi_out_fut_long'             % PMI for UK future Output 
@@ -140,7 +140,7 @@ rng('default');
 %%    dep_variants{2} = 'g4rgdp_first'  → suffix 'FR'   (first-release GDP)
 %% ════════════════════════════════════════════════════════════════════════
 
-dep_variants = {'g4rgdp'};%{'g4rgdp',  'g4rgdp_first'};
+dep_variants = {'g4rgdp_first'};%{'g4rgdp',  'g4rgdp_first'};
 dep_suffixes = {'OOS'};%,     'FR'};
 
 for dv_loop = 1:numel(dep_variants)
