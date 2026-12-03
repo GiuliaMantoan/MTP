@@ -747,7 +747,18 @@ for tb = 1:size(tex_blocks, 1)
             elseif blk_ispval
                 row = [row, sprintf(' & %.3f%s', v, pstar(v))];
             else
-                row = [row, sprintf(' & %.3f', v)];
+                % CRPS / wCRPS of QR and BVAR: stars = Diebold-Mariano test of
+                % the difference from the fan chart at this horizon (dm_tab)
+                dmstar = '';
+                if m > 1 && any(strcmp(blk_field, {'crps_mean', 'wcrps_mean'}))
+                    if strcmp(blk_field, 'crps_mean'), pcol = 'p_CRPS'; else, pcol = 'p_wCRPS'; end
+                    r_dm = find(dm_tab.h == h_ii & strcmp(dm_tab.pair, ...
+                                sprintf('%s - %s', models{1}, models{m})), 1);
+                    if ~isempty(r_dm) && ~isnan(dm_tab.(pcol)(r_dm))
+                        dmstar = pstar(dm_tab.(pcol)(r_dm));
+                    end
+                end
+                row = [row, sprintf(' & %.3f%s', v, dmstar)];
             end
         end
         fprintf(fid, '%s \\\\\n', row);
@@ -759,8 +770,9 @@ fprintf(fid, '\\end{tabular}\n');
 fprintf(fid, '\\begin{tablenotes}\\small\n');
 fprintf(fid, '\\item Notes: $h$ is horizon in quarters (0 = nowcast). ');
 fprintf(fid, 'p-values: $^{*}p<0.10$, $^{**}p<0.05$, $^{***}p<0.01$. ');
+fprintf(fid, 'Stars on the QR and BVAR CRPS and wCRPS: Diebold--Mariano test of equal accuracy with the fan chart at that horizon (HAC variance with $h$ lags, Harvey--Leybourne--Newbold correction), same thresholds. ');
 fprintf(fid, 'wCRPS uses left-tail weight $v(\\tau)=(1-\\tau)^2$. ');
-fprintf(fid, 'Covid origins (2020Q1--2022Q1) excluded.\n');
+fprintf(fid, 'Forecast origins and targets in 2020Q1--2023Q1 excluded.\n');
 fprintf(fid, '\\end{tablenotes}\n');
 fprintf(fid, '\\end{table}\n');
 fclose(fid);
