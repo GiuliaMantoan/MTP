@@ -25,7 +25,7 @@
 %%  OUTPUT FORMAT
 %%    pred_q  : nOrigins × Qn × horizons  — same as QR scripts
 %%    Variable 1 in the VAR (cfg.var.dep) is the forecast target.
-%%    h=1 = nowcast; h=2..37 = 1..36 months ahead.
+%%    h=1 = nowcast; h=2..39 = 1..38 months ahead.
 %%
 %%  REQUIRES: Statistics and Machine Learning Toolbox (wishrnd)
 %%            dataloading_monthly.m  (intermediate_codes folder)
@@ -90,7 +90,7 @@ cfg.bvar.delta   = ones(numel(cfg.varnames), 1);  % own-lag prior mean
 cfg.bvar.nDraws = 5000;   % draws per origin  *** SET >= 5000 FOR PRODUCTION ***
 
 % Forecast settings
-cfg.horizons  = 37;             % h=1 nowcast; h=2..37 → 1..36 months ahead
+cfg.horizons  = 39;             % h=1 nowcast; h=2..39 → 1..38 months ahead (38 needed for the timing-aligned evaluation)
 cfg.quantiles = 0.05:0.05:0.95;
 
 % Plotting

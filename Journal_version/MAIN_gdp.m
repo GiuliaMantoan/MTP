@@ -6,9 +6,10 @@
 %  Updated : April 2026
 %
 %  PIPELINE
-%    Runs for EACH dependent variable in dep_variants:
-%      dep_variants{1} = 'g4rgdp'        → outputs saved with suffix _OOS
-%      dep_variants{2} = 'g4rgdp_first'  → outputs saved with suffix _FR
+%    Runs for EACH data set in the 'datasets' table (section below):
+%      first release  (g4rgdp_first + mgdp_fe)        → outputs saved with suffix _OOS
+%      latest vintage (g4rgdp + mgdp_yoy)             → outputs saved with suffix _LV
+%      real time      (Data/GaRDataRT_gdp.xlsx)       → outputs saved with suffix _RT
 %
 %    For each dep var:
 %    1. Generate all variable-category combinations  (combo_specifications)
@@ -70,7 +71,7 @@ cfg.startEst = datenum(2004, 3, 31);    % first forecast origin
 
 % Variable categories — list alternatives in each cell to search over specs.
 % The ndgrid below generates every combination automatically.
-cfg.var.current_act = {'mgdp_fe'};               % current economic activity  
+cfg.var.current_act = {'mgdp_fe'};               % current economic activity (overwritten per data set in the loop below)
 %                  'g4rgdp'                       % Current year-on-year GDP growth)
 %                  'pmi_out_long'                 % PMI for UK Output
 %                  'pmi_out_fut_long'             % PMI for UK future Output 
@@ -88,7 +89,7 @@ cfg.var.macro_cond  = {'g4_import_deflator_fuel'}; % nominal / external indicato
 
 % Distribution model
 %   2 = Skew-t  |  3 = Semi-parametric  |  4 = Two-piece Normal
-cfg.model_selection = 3;
+cfg.model_selection = 2;
 cfg.modellist       = {'ols', 'skewt', 'semi-param', 'two-piece-normal'};
 
 % Spec selection
@@ -136,20 +137,36 @@ rng('default');
 
 %% ════════════════════════════════════════════════════════════════════════
 %%  DEPENDENT-VARIABLE LOOP
-%%    dep_variants{1} = 'g4rgdp'        → suffix 'OOS'  (revised GDP)
-%%    dep_variants{2} = 'g4rgdp_first'  → suffix 'FR'   (first-release GDP)
+%%    datasets row 1 → suffix 'OOS' (first-release data)
+%%    datasets row 2 → suffix 'LV'  (latest-vintage data)
+%%    datasets row 3 → suffix 'RT'  (real-time data, Data/GaRDataRT_gdp.xlsx)
 %% ════════════════════════════════════════════════════════════════════════
 
-dep_variants = {'g4rgdp_first'};%{'g4rgdp',  'g4rgdp_first'};
-dep_suffixes = {'OOS'};%,     'FR'};
+% Data sets, estimated one after the other. One row each:
+%   1: GDP growth sheet       (GaRDataRaw_quarterly_BIS_march.xlsx)
+%   2: monthly GDP sheet      (same workbook)
+%   3: output suffix
+%   4: real-time file         ('' = none)
+% FR and LV use the workbook sheets as they are. RT takes GDP and monthly GDP
+% from the real-time file instead: one vintage per forecast origin (sheets
+% g4rgdp_rt and mgdp_rt), read by functions/load_realtime_gdp.m. The workbook
+% sheets in the RT row only set up the sample dates and the other predictors.
+datasets = { ...
+    'g4rgdp_first', 'mgdp_fe',  'OOS', '';                                              ... % first release (main results)
+    'g4rgdp',       'mgdp_yoy', 'LV',  '';                                              ... % latest vintage
+    'g4rgdp',       'mgdp_yoy', 'RT',  fullfile(scriptDir, 'Data', 'GaRDataRT_gdp.xlsx')};   % real time (origins 2004Q1-2025Q4)
+run_idx = 3;%1:size(datasets, 1);   % data sets to run, e.g. run_idx = 3 for RT only
 
-for dv_loop = 1:numel(dep_variants)
+for dv_loop = run_idx
 
-cfg.var.dep = {dep_variants{dv_loop}};
-dep_sfx     = dep_suffixes{dv_loop};
+cfg.var.dep         = datasets(dv_loop, 1);
+cfg.var.current_act = datasets(dv_loop, 2);   % monthly GDP from the same vintage
+dep_sfx             = datasets{dv_loop, 3};
+rtFile              = datasets{dv_loop, 4};
+is_rt               = ~isempty(rtFile);
 
 fprintf('\n════════════════════════════════════════════════════════════\n');
-fprintf('  Dep var: %-20s   suffix: %s\n', cfg.var.dep{1}, dep_sfx);
+fprintf('  Dep var: %-14s  activity: %-10s  suffix: %s\n', cfg.var.dep{1}, cfg.var.current_act{1}, dep_sfx);
 fprintf('════════════════════════════════════════════════════════════\n');
 
 %% ── Quick data sanity check ──────────────────────────────────────────────
@@ -379,10 +396,10 @@ for spec = 1:nSpec
             fitRows = fitRows(all(~isnan(Xar(fitRows,:)),2) & ~isnan(cred(fitRows)));
             
             bAR = Xar(fitRows,:) \ cred(fitRows);
-            inCovid = dateNumeric(:) >= cfg.covidStart & dateNumeric(:) <= cfg.covidEnd;
+
             cred_cf = cred;
 
-            for t = find(inCovid)'
+            for t = lastPre+1 : numel(cred)
                 lags = cred_cf(t-1:-1:t-nLag);
                 cred_cf(t) = bAR(1) + bAR(2:end)' * lags;
             end
@@ -401,9 +418,8 @@ for spec = 1:nSpec
             bhat = Xreg \ cred_cf_g3y(ook);           % bhat(1)=intercept, bhat(2)=betahat (dummy)
             
             % ── STEP 4: filtered growth = 3y growth − betahat*dummy ─────────────
-            %cred_cf_g3y_filt = cred_cf_g3y - bhat(2) * negPreG;
-            cred_cf_g3y_filt = cred_cf_g3y;
-            cred_cf_g3y_filt(cred_cf_g3y < 0) = 0;   % don't use max(x,0): MATLAB turns NaN into 0
+            cred_cf_g3y_filt = cred_cf_g3y - bhat(2) * negPreG;
+            
             % ── STEP 5: chart ───────────────────────────────────────────────────
             %figure;
             %plot(dateNumeric, cred_g3y,         '-b', ...
@@ -450,6 +466,20 @@ for spec = 1:nSpec
 
     end
 
+    %% ── Real-time vintages (RT data set only) ───────────────────────────
+    %  rt_dep / rt_act: one column per RT origin, aligned to dateNumeric rows;
+    %  values as published at that origin (NaN where not yet published).
+    if is_rt
+        assert(strcmp(vlag{2}, ['l1' cfg.var.current_act{1}]), ...
+            'RT data set: explvar column 1 must be the monthly GDP regressor.');
+        rt = load_realtime_gdp(rtFile);   % GaRDataRT_gdp.xlsx
+        [tf_rt, loc_rt] = ismember(dateNumeric(:), rt.ref_dn(:));
+        rt_dep = NaN(numel(dateNumeric), numel(rt.origin_dn));
+        rt_act = rt_dep;
+        rt_dep(tf_rt, :) = rt.g4rgdp_rt(loc_rt(tf_rt), :);
+        rt_act(tf_rt, :) = rt.mgdp_rt(loc_rt(tf_rt), :);
+    end
+
     %% ── Recursive QR loop ───────────────────────────────────────────────
     %
     %  Covid exclusion: quarters in [covidStart, covidEnd] are dropped from
@@ -474,10 +504,21 @@ for spec = 1:nSpec
             continue
         end
 
+        % Data used at this origin. RT: replace GDP and monthly GDP with the
+        % vintage published at this origin (both enter lagged one quarter,
+        % as l1 in depvar / explvar); origins without a vintage are skipped.
+        dv_o = depvar;  ex_o = explvar;
+        if is_rt
+            j_rt = find(abs(rt.origin_dn - dateNumeric(endtime)) < 0.5, 1);
+            if isempty(j_rt), continue; end
+            dv_o       = [NaN; rt_dep(1:end-1, j_rt)];
+            ex_o(:, 1) = [NaN; rt_act(1:end-1, j_rt)];
+        end
+
         % Training rows: exclude all dates in the extended Covid window
         % (handles both direct Covid observations and lag-contaminated rows)
         keep_x = find(~covid_excl_mask(1:endtime));
-        X_filt = explvar(keep_x, :);
+        X_filt = ex_o(keep_x, :);
         T_filt = size(X_filt, 1);
 
         % Build LP targets on filtered rows.
@@ -491,7 +532,7 @@ for spec = 1:nSpec
                 tgt = keep_x + h;
                 ok  = tgt <= endtime;
                 ok(ok) = ok(ok) & ~covid_excl_mask(tgt(ok));
-                Y_LP(ok, 1, h) = depvar(tgt(ok));
+                Y_LP(ok, 1, h) = dv_o(tgt(ok));
             end
         else                     % h-step annualised growth
             for h = 1:cfg.horizons
@@ -499,7 +540,7 @@ for spec = 1:nSpec
                 ok  = tgt <= endtime;
                 ok(ok) = ok(ok) & ~covid_excl_mask(tgt(ok));
                 Y_LP(ok, 1, h) = 100 * ...
-                    (log(depvar(tgt(ok))) - log(depvar(keep_x(ok)))) * (4/h);
+                    (log(dv_o(tgt(ok))) - log(dv_o(keep_x(ok)))) * (4/h);
             end
         end
 
@@ -515,7 +556,7 @@ for spec = 1:nSpec
         if doBootstrap, bootstrapqr(1:nCoeff,:,:,:,spec) = bQRbst; end
 
         % Predicted quantiles at origin endtime
-        x_now    = [1, explvar(endtime, :)];   % 1 × V
+        x_now    = [1, ex_o(endtime, :)];      % 1 × V
         x_padded = zeros(1, V);
         x_padded(1:nCoeff) = x_now(1:nCoeff);
 
@@ -785,6 +826,27 @@ actualDT = datetime(dateNumeric_full, 'ConvertFrom','datenum');
 
 %}
 
+%% ── Outturns for plots: first estimate and latest ──────────────────────
+% Both GDP outturns are plotted, whichever series is the dependent variable.
+% Each sheet is read directly and aligned to actualDT on its quarter label.
+out_sheets = {'g4rgdp_first',             'g4rgdp'};
+out_names  = {'Outturn (first estimate)', 'Outturn (latest)'};
+out_colors = {[0 0 0],                    [0.85 0.33 0.10]};
+outturn    = cell(1, numel(out_sheets));
+for io = 1:numel(out_sheets)
+    T_out  = readtable(dataFile, 'Sheet', out_sheets{io});
+    q_lab  = string(T_out{:,1});
+    v_out  = T_out.UK;
+    v_out(v_out >= 1e8) = NaN;                                   % 123456789 sentinels
+    yr_out = str2double(extractBefore(q_lab, 'q'));
+    qn_out = str2double(extractAfter(q_lab, 'q'));
+    dt_out = dateshift(datetime(yr_out, 3*qn_out, 1), 'end', 'month');   % quarter-end
+    [tf, loc] = ismember(actualDT, dt_out);
+    outturn{io}     = NaN(size(actualDT));
+    outturn{io}(tf) = v_out(loc(tf));
+end
+clear T_out q_lab v_out yr_out qn_out dt_out tf loc
+
 %% ════════════════════════════════════════════════════════════════════════
 %%  7.  ROLLING FAN CHARTS  (one per horizon; x-axis = TARGET date)
 %% ════════════════════════════════════════════════════════════════════════
@@ -838,9 +900,10 @@ for h_plot = cfg.hPlot
     
     oos_mask = actualDT >= tgt_dates(first_valid);
 
-    if h_plot <= 2
-        plot(ax, actualDT(oos_mask), actual_var(oos_mask), ...
-             'k', 'LineWidth',1.25, 'DisplayName','Outturn');
+    for io = 1:numel(outturn)
+        plot(ax, actualDT(oos_mask), outturn{io}(oos_mask), ...
+             'Color', out_colors{io}, 'LineWidth',1.25, ...
+             'DisplayName', out_names{io});
     end
 
     % Set xlim explicitly to the valid data range before computing ticks,
@@ -890,7 +953,10 @@ for n_fwd = [4, 12]
 
     fig = figure('Units','normalized','Position',[0.18 0.12 0.64 0.72],'Color','w');
     ax  = gca; hold(ax,'on');
-    plot(ax, actualDT, actual_var, 'k','LineWidth',1.25,'DisplayName','Outturn (GDP YoY)');
+    for io = 1:numel(outturn)
+        plot(ax, actualDT, outturn{io}, 'Color', out_colors{io}, ...
+             'LineWidth',1.25, 'DisplayName', out_names{io});
+    end
     xline(ax, lastOrigDT, 'k--','LineWidth',0.9,'DisplayName','Last origin');
     plotFanBands(ax, fcst_fwd, Q_fwd);
     plot(ax, fcst_fwd, Q_fwd(:,4), '--','Color',[0 0 0.7],'LineWidth',1.2,'DisplayName','Median (50^{th})');

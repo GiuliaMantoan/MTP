@@ -36,7 +36,22 @@
 %%            dataloading_quarterly.m  (intermediate_codes folder)
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
 
-close all; clear; clc;
+close all; clc;
+% Data set: set gdp_vintage before calling this script ('FR', 'LV' or 'RT');
+% run_BVAR_gdp_both.m runs all three. Default = first release.
+%   RT: GDP and monthly GDP as published at each origin (Data/GaRDataRT_gdp.xlsx),
+%       origins 2004Q1-2025Q4; reads MAIN_gdp outputs *_RT, saves BVAR_gdp_pred_q_RT.mat
+%   FR: g4rgdp_first + mgdp_fe,  reads MAIN_gdp outputs *_OOS, saves BVAR_gdp_pred_q.mat
+%   LV: g4rgdp       + mgdp_yoy, reads MAIN_gdp outputs *_LV,  saves BVAR_gdp_pred_q_LV.mat
+if ~exist('gdp_vintage','var'), gdp_vintage = 'FR'; end
+clearvars -except gdp_vintage
+switch gdp_vintage
+    case 'FR', bv_dep = 'g4rgdp_first'; bv_act = 'mgdp_fe';  qr_sfx = 'OOS'; bv_sfx = '';    is_rt = false;
+    case 'LV', bv_dep = 'g4rgdp';       bv_act = 'mgdp_yoy'; qr_sfx = 'LV';  bv_sfx = '_LV'; is_rt = false;
+    case 'RT', bv_dep = 'g4rgdp';       bv_act = 'mgdp_yoy'; qr_sfx = 'RT';  bv_sfx = '_RT'; is_rt = true;
+    otherwise, error('Unknown gdp_vintage: %s', gdp_vintage);
+end
+fprintf('BVAR GDP — data set %s (%s, %s)\n', gdp_vintage, bv_dep, bv_act);
 
 %% ── PATHS ────────────────────────────────────────────────────────────────
 scriptDir = fileparts(mfilename('fullpath'));
@@ -59,9 +74,9 @@ cfg.startEst = datenum(2004, 3, 31);   % first forecast origin
 
 % VAR variables — variable 1 is the forecast target (dep var).
 % Swap in commented alternatives to change the specification.
-cfg.var.dep = 'g4rgdp';
+cfg.var.dep = bv_dep;                         % same as MAIN_gdp for this data set
 
-cfg.var.current_act = 'mgdp_yoy';                % current economic activity
+cfg.var.current_act = bv_act;                    % current economic activity (same as MAIN_gdp)
 %                      'pmi_out_long'
 %                      'pmi_out_fut_long'
 
@@ -136,18 +151,30 @@ for n = 1:N
 end
 
 % -- Credit: use the same transformed series as the QR (MAIN_gdp.m) --------
-%  3-year change, floored at zero, AR fill over the Covid window.
+%  i.e. whatever transformation MAIN_gdp applies to global_credit_level.
 %  MAIN_gdp saves explvar with one-quarter-lagged predictors in the order
 %  {current_act, leverage, fci, macro_cond}, so credit is column 2 and row t
 %  holds credit at t-1. The VAR does its own lags, so shift it back one quarter.
-xv  = load(fullfile(scriptDir, 'Outputs', 'explanatoryvar_gdp_OOS.mat'), 'explvar');
-av  = load(fullfile(scriptDir, 'Outputs', 'actual_gdp_yoy_OOS.mat'), 'dateNumeric_full');
+xv  = load(fullfile(scriptDir, 'Outputs', sprintf('explanatoryvar_gdp_%s.mat', qr_sfx)), 'explvar');
+av  = load(fullfile(scriptDir, 'Outputs', sprintf('actual_gdp_yoy_%s.mat', qr_sfx)), 'dateNumeric_full');
 assert(strcmp(cfg.varnames{3}, 'global_credit_level'), 'Credit must be VAR variable 3.');
 [~, ia, ib] = intersect(dateNumeric(:), av.dateNumeric_full(:));
 cred_l1 = NaN(T_full, 1);
 cred_l1(ia) = xv.explvar(ib, 2);
 Y_all(:, 3) = [cred_l1(2:end); NaN];
 clear xv av ia ib cred_l1
+
+% -- Real-time vintages (RT only): GDP (VAR variable 1) and monthly GDP (variable 2)
+%  as published at each origin, aligned to dateNumeric rows.
+if is_rt
+    assert(strcmp(cfg.varnames{1}, cfg.var.dep) && strcmp(cfg.varnames{2}, cfg.var.current_act), ...
+        'RT: GDP and monthly GDP must be VAR variables 1 and 2.');
+    rt = load_realtime_gdp(fullfile(scriptDir, 'Data', 'GaRDataRT_gdp.xlsx'));
+    [tf_rt, loc_rt] = ismember(dateNumeric(:), rt.ref_dn(:));
+    rt_dep = NaN(numel(dateNumeric), numel(rt.origin_dn));   rt_act = rt_dep;
+    rt_dep(tf_rt, :) = rt.g4rgdp_rt(loc_rt(tf_rt), :);
+    rt_act(tf_rt, :) = rt.mgdp_rt(loc_rt(tf_rt), :);
+end
 
 %% ── Estimation start and origin count ───────────────────────────────────
 idx_est     = find(dateNumeric == cfg.startEst, 1);
@@ -202,7 +229,7 @@ pred_sigma = NaN(nOrigins, cfg.horizons);   % posterior predictive std dev
 %    Information set : Y_all(1 : origin_abs - 1, :)  [data through t-1]
 %    Covid exclusion : rows with date in [covidStart, covidEnd] are dropped
 %                      from both Y and X before estimation
-%    Forecast target : column 1 of Y_all              [dep var = g4rgdp]
+%    Forecast target : column 1 of Y_all              [dep var = cfg.var.dep: g4rgdp_first (FR) or g4rgdp (LV)]
 %    h=1             : nowcast (period t = origin_abs)
 %    h=2..H          : 1..H-1 quarters ahead
 %
@@ -228,6 +255,12 @@ for o = 1:nOrigins
 
     %% ── Build clean estimation sample (drop NaN and Covid rows) ─────────
     Y_raw  = Y_all(1:T_full_est, :);
+    if is_rt   % replace GDP and monthly GDP with the vintage published at this origin
+        j_rt = find(abs(rt.origin_dn - dateNumeric(origin_abs)) < 0.5, 1);
+        if isempty(j_rt), continue; end
+        Y_raw(:, 1) = rt_dep(1:T_full_est, j_rt);
+        Y_raw(:, 2) = rt_act(1:T_full_est, j_rt);
+    end
     cov_ex = covid_mask_full(1:T_full_est);          % Covid rows to exclude
     ok     = all(~isnan(Y_raw), 2) & ~cov_ex;        % keep: non-NaN, non-Covid
     Y_est  = Y_raw(ok, :);
@@ -361,11 +394,11 @@ fprintf('BVAR average WIS: %.4f\n', bvar_wis);
 %% ════════════════════════════════════════════════════════════════════════
 dateNumeric_est = dateNumeric(idx_est : idx_est + nOrigins - 1);
 
-save(fullfile(outDir, 'BVAR_gdp_pred_q.mat'), ...
+save(fullfile(outDir, ['BVAR_gdp_pred_q' bv_sfx '.mat']), ...
     'pred_q', 'pred_mu', 'pred_sigma', ...
     'actualvar', 'dateNumeric_est', 'cfg', 'bvar_wis', 'sigma_ar');
 
-fprintf('Saved: %s\n', fullfile(outDir, 'BVAR_gdp_pred_q.mat'));
+fprintf('Saved: %s\n', fullfile(outDir, ['BVAR_gdp_pred_q' bv_sfx '.mat']));
 
 %% ════════════════════════════════════════════════════════════════════════
 %%  7.  FIGURES
@@ -417,7 +450,7 @@ for ih = 1:numel(cfg.hPlot)
     legend(ax,'show','Location','northoutside','Orientation','horizontal'); legend boxoff;
     set(ax,'FontSize',14);
     title(ax, sprintf('GDP (YoY) — BVAR rolling fan  |  h = %d quarters ahead', h-1));
-    saveFig(fig, figDir, sprintf('BVAR_gdp_rolling_h%02d.png', h));
+    saveFig(fig, figDir, sprintf('BVAR_gdp_rolling_h%02d%s.png', h, bv_sfx));
 end
 
 %% ── (b) Forward predictive density  (last origin) ────────────────────────
@@ -439,7 +472,7 @@ styleAxis(ax, fcst_fwd, 2);
 legend(ax,'show','Location','northoutside','Orientation','horizontal'); legend boxoff;
 set(ax,'FontSize',13);
 title(ax, sprintf('GDP (YoY) — BVAR forward fan  |  1–%d quarters ahead', n_fwd));
-saveFig(fig, figDir, 'BVAR_gdp_forward_fan.png');
+saveFig(fig, figDir, ['BVAR_gdp_forward_fan' bv_sfx '.png']);
 
 %% ── (c) Median predictive heatmap ───────────────────────────────────────
 fig = figure('Visible','off','Position',[100 100 1000 300]);
@@ -449,7 +482,7 @@ colorbar(ax); colormap(ax,'parula');
 datetick(ax, 'x', 'yyyy', 'keepticks');
 title(ax, 'BVAR GDP — Median (p50) by origin & horizon');
 xlabel(ax, 'Forecast origin'); ylabel(ax, 'Horizon h (quarters)');
-saveFig(fig, figDir, 'BVAR_gdp_median_heatmap.png');
+saveFig(fig, figDir, ['BVAR_gdp_median_heatmap' bv_sfx '.png']);
 
 fprintf('\nAll done. Results in: %s\n', outDir);
 

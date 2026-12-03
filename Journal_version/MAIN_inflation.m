@@ -99,7 +99,7 @@ cfg.horizons_wis  = [1 13 25]; % horizons for the per-horizon WIS table
 cfg.covid = 0;
 
 % Model
-cfg.horizons  = 37;            % h=1 current; h=2..37 → 1..36 months ahead
+cfg.horizons  = 39;            % h=1 current; h=2..39 → 1..38 months ahead (38 needed for the timing-aligned evaluation, cfg.align_info = 1)
 cfg.quantiles = 0.05:0.05:0.95;
 
 % Bootstrap  *** SET nboot = 5000 FOR PRODUCTION RUNS ***
@@ -330,12 +330,14 @@ save(fullfile(outDir,'explanatoryvar_inflation_OOS.mat'), 'explvar');
 %%  5.  DISTRIBUTION FITTING  (for spec_to_use only)
 %% ════════════════════════════════════════════════════════════════════════
 
-% Restrict distribution fitting to quarter-end origins (Mar/Jun/Sep/Dec)
+% Restrict distribution fitting to quarter-end origins (Mar/Jun/Sep/Dec) and
+% first-month origins (Jan/Apr/Jul/Oct); the latter are what the evaluation
+% compares with the fan when cfg.align_info = 1 (same CPI information).
 % months_origin has n_act elements (actual data range); qtr_idx indexes into it
-qtr_mask = ismember(month(months_origin), [3 6 9 12]);
+qtr_mask = ismember(month(months_origin), [1 3 4 6 7 9 10 12]);
 qtr_idx  = find(qtr_mask);
 nQOrig   = numel(qtr_idx);
-fprintf('Distribution fitting on %d quarter-end origins (of %d monthly).\n', nQOrig, numel(months_origin));
+fprintf('Distribution fitting on %d origins (first and last month of each quarter; of %d monthly).\n', nQOrig, numel(months_origin));
 
 switch cfg.model_selection
 
@@ -635,7 +637,7 @@ saveFig(fig, figDir, 'econ_interpr_inflation_OOS_1m_1y_2y.png', 300);
 %% ════════════════════════════════════════════════════════════════════════
 
 if cfg.model_selection == 2
-    h_fwd_idx     = 2 : cfg.horizons;
+    h_fwd_idx     = 2 : min(37, cfg.horizons);   % keep the shared file at 1..36 months ahead
     lc36 = lc_skt(t_last, h_fwd_idx)';   sc36 = sc_skt(t_last, h_fwd_idx)';
     sh36 = sh_skt(t_last, h_fwd_idx)';   df36 = df_skt(t_last, h_fwd_idx)';
     fcst_dates_36 = (lastOrigDT + calmonths(1:numel(h_fwd_idx)))';

@@ -25,7 +25,26 @@
 %%    - Covid origins (2020Q1–2022Q1) are set to NaN for all models.
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
  
-close all; clear; clc;
+close all; clc;
+% Set before calling this script (run_forecast_evaluation_growth_both.m runs
+% all four combinations); defaults = first-release models, first-release outturn.
+%   outturn_var   : outturn to score against ('g4rgdp_first' or 'g4rgdp')
+%   model_vintage : data the QR and BVAR were estimated on ('FR', 'LV' or 'RT')
+if ~exist('outturn_var','var'),   outturn_var   = 'g4rgdp_first'; end
+if ~exist('model_vintage','var'), model_vintage = 'FR'; end
+clearvars -except outturn_var model_vintage
+switch outturn_var
+    case 'g4rgdp_first', out_sfx = '_FR';       % first-release GDP
+    case 'g4rgdp',       out_sfx = '_latest';   % latest-vintage GDP
+    otherwise, error('Unknown outturn_var: %s', outturn_var);
+end
+switch model_vintage
+    case 'FR', qr_sfx = 'OOS'; bv_sfx = '';    mdl_sfx = '';           % first-release data
+    case 'LV', qr_sfx = 'LV';  bv_sfx = '_LV'; mdl_sfx = '_LVmodels';  % latest-vintage data
+    case 'RT', qr_sfx = 'RT';  bv_sfx = '_RT'; mdl_sfx = '_RTmodels';  % real-time vintages
+    otherwise, error('Unknown model_vintage: %s', model_vintage);
+end
+out_sfx = [mdl_sfx out_sfx];   % e.g. '_FR', '_latest', '_LVmodels_FR', '_RTmodels_latest'
  
 %% ── Paths ────────────────────────────────────────────────────────────────
 scriptDir = fileparts(mfilename('fullpath'));
@@ -42,7 +61,7 @@ cfg.eval_horizons = 0:12;
  
 % Common evaluation window  (pinned to fan chart availability)
 cfg.eval_start = datetime('30-Sep-2004', 'InputFormat', 'dd-MMM-yyyy');
-cfg.eval_end   = datetime('31-Mar-2024', 'InputFormat', 'dd-MMM-yyyy');
+cfg.eval_end   = datetime('30-Jun-2025', 'InputFormat', 'dd-MMM-yyyy');   % last fan: May 2025 MPR
  
 % Covid exclusion: origins in [covidStart, covidEnd] are set to NaN in all models.
 cfg.covidStart = datetime(2020, 3, 31);   % Q1 2020
@@ -57,9 +76,9 @@ cfg.fanchart.covid_date = datetime('30-Jun-2020', 'InputFormat', 'dd-MMM-yyyy');
  
 % Root directory for boefsctdata_growth (needs Data\kcl_data\ subfolder)
 cfg.paths.boe_root  = scriptDir;
-cfg.paths.qr_pred_q = fullfile(outDir, 'predicted_quantiles_gdp_OOS.mat');
-cfg.paths.qr_actual = fullfile(outDir, 'actual_gdp_yoy_OOS.mat');
-cfg.paths.bvar      = fullfile(outDir, 'BVAR', 'BVAR_gdp_pred_q.mat');
+cfg.paths.qr_pred_q = fullfile(outDir, sprintf('predicted_quantiles_gdp_%s.mat', qr_sfx));
+cfg.paths.qr_actual = fullfile(outDir, sprintf('actual_gdp_yoy_%s.mat', qr_sfx));
+cfg.paths.bvar      = fullfile(outDir, 'BVAR', ['BVAR_gdp_pred_q' bv_sfx '.mat']);
  
 %% ── Global settings ──────────────────────────────────────────────────────
 set(0,'defaultAxesFontName', 'Times');
@@ -92,10 +111,20 @@ nQL = numel(q_sharp_lev);
 %% ════════════════════════════════════════════════════════════════════════
 %%  SHARED ACTUAL DATA  (g4rgdp — loaded once, aligned to common grid)
 %% ════════════════════════════════════════════════════════════════════════
-fprintf('Building shared actual data (g4rgdp)...\n');
+fprintf('Building shared actual data (%s)...\n', outturn_var);
  
 ad_shared = load(cfg.paths.qr_actual, 'actual_var', 'dateNumeric_full', 'idx_est');
-gdp_series    = ad_shared.actual_var;           % full quarterly series
+% Outturn read straight from the data workbook (not from MAIN_gdp's saved
+% dependent variable), so the same script can score against either vintage.
+T_out   = readtable(fullfile(scriptDir, 'GaRDataRaw_quarterly_BIS_march.xlsx'), 'Sheet', outturn_var);
+q_lab   = string(T_out{:,1});
+v_out   = T_out.UK;  v_out(v_out >= 1e8) = NaN;                  % 123456789 sentinels
+dt_out  = dateshift(datetime(str2double(extractBefore(q_lab,'q')), ...
+                    3*str2double(extractAfter(q_lab,'q')), 1), 'end', 'month');
+[tf_o, loc_o] = ismember(datetime(ad_shared.dateNumeric_full, 'ConvertFrom','datenum'), dt_out);
+gdp_series = NaN(size(ad_shared.dateNumeric_full));
+gdp_series(tf_o) = v_out(loc_o(tf_o));                          % full quarterly series
+clear T_out q_lab v_out dt_out tf_o loc_o
 gdp_datenum   = ad_shared.dateNumeric_full;     % datenum for every row
 gdp_ym        = floor(gdp_datenum / 30.4375);  % rough ym  — use datetime instead
 % More precise: convert to datetime then compute ym
@@ -592,7 +621,7 @@ end
 %% ════════════════════════════════════════════════════════════════════════
  
 horiz    = cfg.eval_horizons(:);
-filename = fullfile(evalDir, 'comparison_fcst_eval_growth.xlsx');
+filename = fullfile(evalDir, ['comparison_fcst_eval_growth' out_sfx '.xlsx']);
  
 buildTab = @(field) array2table( ...
     [horiz, cell2mat(cellfun(@(m) results.(m).(field), models(:)', 'UniformOutput', false))], ...
@@ -624,7 +653,13 @@ writetable(gmm_tab, filename, 'Sheet', 'GMM_summary');
 %%  PRINT SUMMARY TABLES  (one per model)
 %% ════════════════════════════════════════════════════════════════════════
  
-model_labels = {'Fan Chart (BOE)', 'QR Skew-t', 'BVAR'};
+if strcmp(model_vintage, 'LV')
+    model_labels = {'Fan Chart (BOE)', 'QR Skew-t (latest data)', 'BVAR (latest data)'};
+elseif strcmp(model_vintage, 'RT')
+    model_labels = {'Fan Chart (BOE)', 'QR Skew-t (real-time data)', 'BVAR (real-time data)'};
+else
+    model_labels = {'Fan Chart (BOE)', 'QR Skew-t', 'BVAR'};
+end
  
 sel_h   = [0 1 2 3 4 8 12];
 sel_idx = arrayfun(@(h) find(cfg.eval_horizons == h, 1), sel_h);
@@ -673,7 +708,7 @@ col_spec = ['l', repmat('c', 1, nModels)];
 col_hdrs = strjoin(cellfun(@(l) ['\textbf{', strrep(l,' ','\;'), '}'], ...
                    model_labels, 'UniformOutput', false), ' & ');
  
-latex_file = fullfile(evalDir, 'table_fcst_eval_growth.tex');
+latex_file = fullfile(evalDir, ['table_fcst_eval_growth' out_sfx '.tex']);
 fid = fopen(latex_file, 'w');
  
 fprintf(fid, '%% GDP forecast evaluation table — auto-generated\n');
@@ -834,7 +869,7 @@ end
 lgd_sh = legend(legH_sh, model_labels, 'Orientation','horizontal','NumColumns',3);
 try, lgd_sh.Layout.Tile = 'south'; catch
     set(lgd_sh,'Position',[0.25 0.01 0.50 0.04]); end
-exportgraphics(fig_sh, fullfile(evalDir,'sharpness_fcst_eval_growth.png'), 'Resolution',300);
+exportgraphics(fig_sh, fullfile(evalDir,['sharpness_fcst_eval_growth' out_sfx '.png']), 'Resolution',300);
 fprintf('\nSharpness chart saved.\n');
  
 %% ── CHART 2: Calibration p-values — 1×2 (Knueppel + Mitchell-Weale) ─────
@@ -872,7 +907,7 @@ end
 lgd_pv = legend(legH_pv, model_labels,'Orientation','horizontal','NumColumns',3);
 try, lgd_pv.Layout.Tile = 'south'; catch
     set(lgd_pv,'Position',[0.20 0.01 0.60 0.04]); end
-exportgraphics(fig_pv, fullfile(evalDir,'pvalues_fcst_eval_growth.png'), 'Resolution',300);
+exportgraphics(fig_pv, fullfile(evalDir,['pvalues_fcst_eval_growth' out_sfx '.png']), 'Resolution',300);
 fprintf('\nCalibration p-value chart saved.\n');
  
 %% ── CHART 3: Cumulative CRPS & wCRPS — 2×2 ──────────────────────────────
@@ -969,7 +1004,7 @@ end
 lgd_sc = legend(legH_sc, model_labels,'Orientation','horizontal','NumColumns',3);
 try, lgd_sc.Layout.Tile = 'south'; catch
     set(lgd_sc,'Position',[0.20 0.01 0.60 0.04]); end
-exportgraphics(fig_sc, fullfile(evalDir,'scores_fcst_eval_growth.png'), 'Resolution',300);
+exportgraphics(fig_sc, fullfile(evalDir,['scores_fcst_eval_growth' out_sfx '.png']), 'Resolution',300);
 fprintf('\nCumulative scores chart saved.\n');
  
 fprintf('\n── DONE: comparison saved to %s ──\n', filename);

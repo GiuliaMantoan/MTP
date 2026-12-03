@@ -47,6 +47,14 @@ cfg.eval_horizons = 0:12;
 cfg.covid_exclude = false;
 cfg.covidStart    = datetime(2020, 6, 30);   % Q2 2020
 cfg.covidEnd      = datetime(2020, 6, 30);   % Q2 2020 (single quarter)
+% Timing alignment (same idea as the GDP evaluation).
+%   0 = fan and models from the same quarter-end origin month.
+%   1 = compare the fan from quarter t with the QR/BVAR forecast made in the
+%       FIRST month of quarter t (two months earlier, same CPI information
+%       as the MPR), at a horizon two months longer: model index 3k+3
+%       instead of 3k+1. Needs cfg.horizons = 39 in MAIN_inflation.m and
+%       BVAR_inflation.m, and skew-t fits at first-month origins.
+cfg.align_info = 1;
 % Fan chart settings  (eval window is pinned to these dates)
 cfg.fanchart.start_date = datetime('30-Sep-2004', 'InputFormat', 'dd-MMM-yyyy');
 cfg.fanchart.end_date   = datetime('30-Jun-2025', 'InputFormat', 'dd-MMM-yyyy');
@@ -195,6 +203,7 @@ for j = 1:nQOrig_eval
         mn = meanvar(row, fc_col);
         mo = modevar(row, fc_col);
         dv = dispvar(row, fc_col);
+        if isnan(dv) || dv <= 0, continue; end   % missing fan (e.g. May 2020) is stored as zeros
         if mn ~= mo
             % Two-piece normal (asymmetric fan chart)
             gam = stdtogam(mn, mo, dv);
@@ -263,11 +272,11 @@ crps_qr  = NaN(nHor, nQOrig_eval);
 wcrps_qr = NaN(nHor, nQOrig_eval);
 qntl_qr  = NaN(nHor, nQOrig_eval, nQL);
 for j = 1:nQOrig_eval
-    t_idx = find(qr_ym == eval_ym(j), 1);
+    t_idx = find(qr_ym == eval_ym(j) - 2*cfg.align_info, 1);
     if isempty(t_idx), continue; end
     for ih = 1:nHor
         k         = cfg.eval_horizons(ih);
-        h_monthly = 3*k + 1;
+        h_monthly = 3*k + 1 + 2*cfg.align_info;   % model index (1 = nowcast)
         if h_monthly > size(lc_qr, 2), continue; end
         lc_v = lc_qr(t_idx, h_monthly);
         sc_v = sc_qr(t_idx, h_monthly);
@@ -388,11 +397,11 @@ crps_bv  = NaN(nHor, nQOrig_eval);
 wcrps_bv = NaN(nHor, nQOrig_eval);
 qntl_bv  = NaN(nHor, nQOrig_eval, nQL);
 for j = 1:nQOrig_eval
-    t_idx = find(bv_ym == eval_ym(j), 1);
+    t_idx = find(bv_ym == eval_ym(j) - 2*cfg.align_info, 1);
     if isempty(t_idx), continue; end
     for ih = 1:nHor
         k         = cfg.eval_horizons(ih);
-        h_monthly = 3*k + 1;
+        h_monthly = 3*k + 1 + 2*cfg.align_info;   % model index (1 = nowcast)
         if h_monthly > size(pred_mu_bv, 2), continue; end
         mu_bv    = pred_mu_bv(t_idx, h_monthly);
         sigma_bv = pred_sigma_bv(t_idx, h_monthly);
@@ -434,6 +443,20 @@ if cfg.covid_exclude
 end
 %% ════════════════════════════════════════════════════════════════════════
 %%  RUN TESTS FOR EACH MODEL
+%% ════════════════════════════════════════════════════════════════════════
+
+%% Common sample: keep a cell only if every model with forecasts at that horizon has a score
+for ih = 1:nHor
+    ok = true(1, nQOrig_eval);
+    for m = 1:nModels
+        if any(~isnan(crps_all{m}(ih,:))), ok = ok & ~isnan(crps_all{m}(ih,:)); end
+    end
+    for m = 1:nModels
+        zinf_all{m}(ih,~ok) = NaN;  crps_all{m}(ih,~ok) = NaN;  wcrps_all{m}(ih,~ok) = NaN;
+    end
+end
+
+%% ════════════════════════════════════════════════════════════════════════
 %% ════════════════════════════════════════════════════════════════════════
 results = struct();
 for m = 1:nModels
@@ -503,6 +526,20 @@ for m = 1:nModels
     results.(mod).KS_vec  = KS_vec;
     results.(mod).CVM_vec = CVM_vec;
 end
+
+%% Diebold-Mariano tests (common sample, HAC lags = h quarters, HLN correction)
+pairs = nchoosek(1:nModels, 2);  dm_rows = {};
+for ih = 1:nHor
+    k = cfg.eval_horizons(ih);
+    for p = 1:size(pairs,1)
+        a = pairs(p,1); b = pairs(p,2);
+        [sC,pC,mC,TC] = dm_hln(crps_all{a}(ih,:)  - crps_all{b}(ih,:),  k);
+        [sW,pW,mW,~]  = dm_hln(wcrps_all{a}(ih,:) - wcrps_all{b}(ih,:), k);
+        dm_rows(end+1,:) = {k, sprintf('%s - %s',models{a},models{b}), TC, mC, sC, pC, mW, sW, pW}; %#ok<SAGROW>
+    end
+end
+dm_tab = cell2table(dm_rows, 'VariableNames', ...
+    {'h','pair','T','dCRPS','DM_CRPS','p_CRPS','dwCRPS_right','DM_wCRPS_right','p_wCRPS_right'});
 %% Galvao-Mantoan-Mitchell  (computationally intensive — runs per model)
 MC     = 5000;
 bootMC = 200;
@@ -573,6 +610,7 @@ writetable(buildTab('MW_stat'),       filename, 'Sheet', 'MW_stat');
 writetable(buildTab('MW_pval'),       filename, 'Sheet', 'MW_pval');
 writetable(buildTab('crps_mean'),     filename, 'Sheet', 'CRPS_mean');
 writetable(buildTab('wcrps_mean'),    filename, 'Sheet', 'wCRPS_right_mean');
+writetable(dm_tab,                    filename, 'Sheet', 'DM_tests');
 gmm_ks_mat  = cell2mat(cellfun(@(m) results.(m).gmm_ks(:)',  models(:)', 'UniformOutput', false)')';
 gmm_cvm_mat = cell2mat(cellfun(@(m) results.(m).gmm_cvm(:)', models(:)', 'UniformOutput', false)')';
 gmm_tab = table(models', gmm_ks_mat, gmm_cvm_mat, ...
@@ -581,7 +619,7 @@ writetable(gmm_tab, filename, 'Sheet', 'GMM_summary');
 %% ════════════════════════════════════════════════════════════════════════
 %%  PRINT SUMMARY TABLES  (one per model)
 %% ════════════════════════════════════════════════════════════════════════
-model_labels = {'Fan Chart (BOE)', 'QR Skew-t', 'QR Semi-param', 'BVAR'};
+model_labels = {'Fan Chart (BOE)', 'QR Skew-t', 'BVAR'};   % one per entry in models
 sel_h   = [0 1 2 3 4 8 12];
 sel_idx = arrayfun(@(h) find(cfg.eval_horizons == h, 1), sel_h);
 frcode = @(v) char(70*(~isnan(v) & v < 0.5) + ...
@@ -772,8 +810,10 @@ for iw = 1:nW
         m    = chart_idx(ci);
         mu_v = mu_w{m}(:, iw);
         sd_v = sd_w{m}(:, iw);
-        xx   = [h_vec_sharp; flipud(h_vec_sharp)];
-        yy   = [mu_v - sd_v; flipud(mu_v + sd_v)];
+        % Drop horizons with no forecasts: a single NaN vertex stops patch drawing the band.
+        okh  = ~isnan(mu_v) & ~isnan(sd_v);
+        xx   = [h_vec_sharp(okh); flipud(h_vec_sharp(okh))];
+        yy   = [mu_v(okh) - sd_v(okh); flipud(mu_v(okh) + sd_v(okh))];
         patch('Parent',ax,'XData',xx,'YData',yy, ...
             'FaceColor',fills_sh(ci,:),'EdgeColor','none', ...
             'FaceAlpha',0.40,'HandleVisibility','off');
